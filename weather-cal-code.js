@@ -23,7 +23,7 @@ const weatherCal = {
     this.shortcutReminders4Path = this.fm.joinPath(this.fm.libraryDirectory(), "weather-cal-shortcut-reminders4-" + name)
     this.shortcutReminders5Path = this.fm.joinPath(this.fm.libraryDirectory(), "weather-cal-shortcut-reminders5-" + name)
     this.shortcutDebugPath = this.fm.joinPath(this.fm.libraryDirectory(), "weather-cal-shortcut-debug-" + name)
-    this.widgetUrl = "https://raw.githubusercontent.com/glitzzzy/Weather-Cal/main/weather-cal.js"
+    this.widgetUrl = "https://raw.githubusercontent.com/iceman73/Weather-Cal/main/weather-cal.js"
     this.now = new Date()
     this.data = {}
     this.initialized = true
@@ -71,22 +71,7 @@ const weatherCal = {
     }
     if (await this.generateAlert(message,options)) return
 
-    message = "To display the weather on your widget, you need an OpenWeather API key."
-    options = ["I already have a key", "I need to get a key", "I don't want to show weather info"]
-    const weather = await this.generateAlert(message,options)
-
-    // Show a web view to claim the API key.
-    if (weather == 1) {
-      message = "On the next screen, sign up for OpenWeather. Find the API key, copy it, and close the web view. You will then be prompted to paste in the key."
-      await this.generateAlert(message,["Continue"])
-
-      const webView = new WebView()
-      webView.loadURL("https://openweathermap.org/home/sign_up")
-      await webView.present()
-    }
-
-    // We need the API key if we're showing weather.
-    if (weather < 2 && !(await this.getWeatherKey(true))) { return }
+    await this.generateAlert("Weather is provided by Open-Meteo. No API key is required.", ["Continue"])
 
     if (!imported) { await this.setWidgetBackground() }
     this.writePreference("weather-cal-setup", "true")
@@ -161,10 +146,10 @@ const weatherCal = {
     }
 
     if (response == menu.other) {
-      const otherOptions = ["Re-enter API key", "Completely reset widget", "View shortcut debug info", "Exit"]
+      const otherOptions = ["Refresh weather and location", "Completely reset widget", "View shortcut debug info", "Exit"]
       const otherResponse = await this.generateAlert("Other settings",otherOptions)
     
-      // Set the API key.
+      // Refresh the location and weather cache.
       if (otherResponse == 0) { await this.getWeatherKey() }
 
       // Reset the widget.
@@ -199,52 +184,15 @@ const weatherCal = {
     return
   },
 
-  // Get the weather key, optionally determining if it's the first run.
-  async getWeatherKey(firstRun = false) {
-    const returnVal = await this.promptForText("Paste your API key in the box below.",[""],["82c29fdbgd6aebbb595d402f8a65fabf"])
-    const apiKey = returnVal.textFieldValue(0)
-    if (!apiKey || apiKey == "" || apiKey == null) { return await this.generateAlert("No API key was entered. Try copying the key again and re-running this script.",["Exit"]) }
-    this.writePreference("weather-cal-api-key", apiKey)
-    
-    const apiResponse = await this.getWeatherApiPath(apiKey)
-    if (apiResponse && apiResponse.current) { 
-      await this.generateAlert("The API key worked and was saved.",[firstRun ? "Continue" : "OK"]) 
-    } else if (firstRun) {
-      await this.generateAlert("New OpenWeather API keys may take a few hours to activate. Your widget will start displaying weather information once it's active.",["Continue"]) 
-    } else {
-      return await this.generateAlert("The key you entered, " + apiKey + ", didn't work. If it's a new key, it may take a few hours to activate.")
+  // Refresh weather and location without requiring an API key.
+  async getWeatherKey() {
+    for (const name of ["weather-cal-open-meteo-cache", "weather-cal-location"]) {
+      const path = this.fm.joinPath(this.fm.libraryDirectory(), name)
+      if (this.fm.fileExists(path)) this.fm.remove(path)
     }
+    this.data = {}
+    await this.generateAlert("Weather and location cache cleared. Run the widget again to refresh.", ["OK"])
     return true
-  },
-  
-  // Get the API path, or the test response if a new API key is provided.
-  async getWeatherApiPath(newApiKey) {
-    const apiParameter = "?appid=" + (newApiKey || this.fm.readString(this.fm.joinPath(this.fm.libraryDirectory(), "weather-cal-api-key")).replace(/\"/g,""))
-    const apiPathPreference = this.fm.joinPath(this.fm.libraryDirectory(), "weather-cal-api-path")
-    if (!newApiKey && this.fm.fileExists(apiPathPreference)) {
-      return this.fm.readString(apiPathPreference).replace(/\"/g,"") + apiParameter
-    }
-    
-    async function checkApiKey(path) {
-      const req = new Request(path + apiParameter + "&lat=37.332280&lon=-122.010980")
-      let response
-      try { response = await req.loadJSON() } catch { }
-      return response
-    }
-
-    let apiPath = "https://api.openweathermap.org/data/3.0/onecall"
-    let apiResponse = await checkApiKey(apiPath)
-    
-    if (apiResponse && apiResponse.cod) { 
-      apiPath = "https://api.openweathermap.org/data/2.5/onecall" 
-      apiResponse = await checkApiKey(apiPath)
-    }
-    
-    if (apiResponse && !apiResponse.cod) {
-      this.writePreference("weather-cal-api-path", apiPath)
-    }
-    
-    return newApiKey ? apiResponse : apiPath + apiParameter
   },
 
   // Set the background of the widget.
@@ -1048,101 +996,102 @@ const weatherCal = {
       if (!location.cacheExpired) this.fm.writeString(locationPath, JSON.stringify(location))
     }
     this.data.location = location || locationCache
-    if (!this.data.location.latitude) return false
+    if (!Number.isFinite(this.data.location.latitude) || !Number.isFinite(this.data.location.longitude)) return false
     return true
   },
 
-  // Set up the sun data object.
-  async setupSunrise() {
-    if (!this.data.location) { await this.setupLocation() }
-	
-	const sunPath = this.fm.joinPath(this.fm.libraryDirectory(), "weather-cal-cache")
-	let sunData = this.getCache(sunPath, 60, 1440)
-	
-	const forcedLocale = this.settings.weather.locale || ""
-	let locale = forcedLocale.length ? forcedLocale : this.locale
-	
-	const safeLocales = this.getOpenWeatherLocaleCodes()
-	if (!forcedLocale.length && !safeLocales.includes(locale)) {
-		const languages = [locale, ...locale.split("_"), ...locale.split("-"), Device.locale(), ...Device.locale().split("_"), ...Device.locale().split("-")]
-		for (item of languages) {
-			if (safeLocales.includes(item)) {
-				locale = item
-				break
-			}
-		}
-	}
-	
-	if (!sunData || sunData.cacheExpired) {
-		try {
-			const apiPath = await this.getWeatherApiPath()
-			const sunReq = apiPath + "&lat=" + this.data.location.latitude + "&lon=" + this.data.location.longitude + "&exclude=minutely,alerts&units=" + this.settings.widget.units + "&lang=" + locale
-			sunData = await new Request(sunReq).loadJSON()
-			if (sunData.cod) { sunData = null }
-			if (sunData) { this.fm.writeString(sunPath, JSON.stringify(sunData)) }
-		} catch {}
-	}
-
-    this.data.sun = {}
-    this.data.sun.sunrise = sunData ? sunData.daily[0].sunrise*1000 : null
-    this.data.sun.sunset = sunData ? sunData.daily[0].sunset*1000 : null
-    this.data.sun.tomorrow = sunData ? sunData.daily[1].sunrise*1000 : null
+  // Map WMO weather codes to the existing Weather Cal icon families.
+  openMeteoCondition(code) {
+    if (code === 0) return [800, "Clear"]
+    if (code === 1) return [801, "Mostly clear"]
+    if (code === 2) return [802, "Partly cloudy"]
+    if (code === 3) return [804, "Overcast"]
+    if ([45,48].includes(code)) return [741, "Fog"]
+    if ([51,53,55].includes(code)) return [300, "Drizzle"]
+    if ([56,57].includes(code)) return [511, "Freezing drizzle"]
+    if ([61,63,65,80,81,82].includes(code)) return [500, "Rain"]
+    if ([66,67].includes(code)) return [511, "Freezing rain"]
+    if ([71,73,75,77,85,86].includes(code)) return [600, "Snow"]
+    if ([95,96,99].includes(code)) return [200, "Thunderstorm"]
+    return [100, "--"]
   },
 
-  // Set up the weather data object.
-  async setupWeather() {
-    if (!this.data.location) { await this.setupLocation() }
-
-    const weatherPath = this.fm.joinPath(this.fm.libraryDirectory(), "weather-cal-cache")
-    let weatherData = this.getCache(weatherPath, 1, 60)
-    
-    const forcedLocale = this.settings.weather.locale || ""
-    let locale = forcedLocale.length ? forcedLocale : this.locale
-    
-    const safeLocales = this.getOpenWeatherLocaleCodes()
-    if (!forcedLocale.length && !safeLocales.includes(locale)) {
-      const languages = [locale, ...locale.split("_"), ...locale.split("-"), Device.locale(), ...Device.locale().split("_"), ...Device.locale().split("-")]
-      for (item of languages) { 
-        if (safeLocales.includes(item)) {
-          locale = item
-          break
-        }
-      }
-    }
-
-    if (!weatherData || weatherData.cacheExpired) {
+  // One GPS-based forecast request shared by all weather and sun elements.
+  async openMeteoForecast() {
+    if (this.data.openMeteoLoaded) return this.data.openMeteo || null
+    this.data.openMeteoLoaded = true
+    if (!this.data.location) await this.setupLocation()
+    const loc = this.data.location
+    if (!loc || !Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude)) return null
+    const units = this.settings.widget.units === "imperial" ? "fahrenheit" : "celsius"
+    const path = this.fm.joinPath(this.fm.libraryDirectory(), "weather-cal-open-meteo-cache")
+    let cached
+    try { cached = this.getCache(path, 15, 180) } catch {}
+    if (cached && (cached.units !== units || Math.abs(cached.latitude - loc.latitude) > 0.02 || Math.abs(cached.longitude - loc.longitude) > 0.02)) cached = null
+    const localDay = data => Math.floor((Date.now()/1000 + data.utc_offset_seconds)/86400)
+    if (cached && cached.payload && cached.day !== localDay(cached.payload)) cached = null
+    if (!cached || cached.cacheExpired) {
       try {
-        const apiPath = await this.getWeatherApiPath()
-        const weatherReq = apiPath + "&lat=" + this.data.location.latitude + "&lon=" + this.data.location.longitude + "&exclude=minutely,alerts&units=" + this.settings.widget.units + "&lang=" + locale
-        weatherData = await new Request(weatherReq).loadJSON()
-        if (weatherData.cod) { weatherData = null }
-        if (weatherData) { this.fm.writeString(weatherPath, JSON.stringify(weatherData)) }
-      } catch {}
+        const url = "https://api.open-meteo.com/v1/forecast?latitude=" + loc.latitude + "&longitude=" + loc.longitude
+          + "&temperature_unit=" + units + "&timezone=auto&timeformat=unixtime&forecast_days=8"
+          + "&current=temperature_2m,apparent_temperature,weather_code"
+          + "&hourly=temperature_2m,weather_code,precipitation_probability,dew_point_2m,uv_index"
+          + "&daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max,sunrise,sunset"
+        const req = new Request(url)
+        req.timeoutInterval = 15
+        const payload = await req.loadJSON()
+        if (payload.error || !payload.current || !payload.hourly || !payload.daily || payload.daily.time.length < 8) throw Error("Invalid Open-Meteo forecast")
+        cached = {latitude: loc.latitude, longitude: loc.longitude, units, day: localDay(payload), payload}
+        this.fm.writeString(path, JSON.stringify(cached))
+      } catch (error) { console.log("Open-Meteo: " + error) }
     }
+    this.data.openMeteo = cached ? cached.payload : null
+    return this.data.openMeteo
+  },
 
-    // English continues using the "main" weather description.
-    const english = (locale.split("_")[0] == "en")
-
-    this.data.weather = {}
-    this.data.weather.currentTemp = weatherData ? weatherData.current.temp : null
-    this.data.weather.currentCondition = weatherData ? weatherData.current.weather[0].id : 100
-    this.data.weather.currentDescription = weatherData ? (english ? weatherData.current.weather[0].main : weatherData.current.weather[0].description) : "--"
-    this.data.weather.todayHigh = weatherData ? weatherData.daily[0].temp.max : null
-    this.data.weather.todayLow = weatherData ? weatherData.daily[0].temp.min : null
-
-    this.data.weather.forecast = []
-    this.data.weather.hourly = []
-    for (let i=0; i <= 7; i++) {
-      this.data.weather.forecast[i] = weatherData ? ({High: weatherData.daily[i].temp.max, Low: weatherData.daily[i].temp.min, Condition: weatherData.daily[i].weather[0].id}) : { High: null, Low: null, Condition: 100 }
-      this.data.weather.hourly[i] = weatherData ? ({Temp: weatherData.hourly[i].temp, Condition: weatherData.hourly[i].weather[0].id}) : { Temp: null, Condition: 100 }
+  async setupSunrise() {
+    const data = await this.openMeteoForecast()
+    const time = value => Number.isFinite(value) ? value * 1000 : null
+    this.data.sun = {
+      sunrise: data ? time(data.daily.sunrise[0]) : null,
+      sunset: data ? time(data.daily.sunset[0]) : null,
+      tomorrow: data ? time(data.daily.sunrise[1]) : null,
     }
+  },
 
-    this.data.weather.tomorrowRain = weatherData ? weatherData.daily[1].pop * 100 : null
-    this.data.weather.nextHourRain = weatherData ? weatherData.hourly[1].pop * 100 : null
-    this.data.weather.feelsLike = weatherData ? weatherData.current.feels_like : null
-    this.data.weather.dewPoint = weatherData ? weatherData.current.dew_point : null
-    this.data.weather.uvIndex = weatherData ? weatherData.current.uvi : null
-    this.data.weather.currentRainChance = weatherData ? weatherData.hourly[0].pop * 100 : null
+  async setupWeather() {
+    const data = await this.openMeteoForecast()
+    const h = data ? data.hourly : {}
+    const d = data ? data.daily : {}
+    const c = data ? data.current : {}
+    const now = this.now.getTime()/1000
+    let index = 0
+    if (h.time) {
+      const next = h.time.findIndex(t => t > now)
+      index = next < 0 ? h.time.length - 1 : Math.max(0, next - 1)
+    }
+    const value = (array, i) => array && Number.isFinite(array[i]) ? array[i] : null
+    const number = n => Number.isFinite(n) ? n : null
+    const condition = this.openMeteoCondition(c.weather_code)
+    const weather = {
+      currentTemp: number(c.temperature_2m),
+      currentCondition: condition[0],
+      currentDescription: condition[1],
+      todayHigh: value(d.temperature_2m_max, 0),
+      todayLow: value(d.temperature_2m_min, 0),
+      forecast: [], hourly: [],
+      tomorrowRain: value(d.precipitation_probability_max, 1),
+      nextHourRain: value(h.precipitation_probability, index + 1),
+      feelsLike: number(c.apparent_temperature),
+      dewPoint: value(h.dew_point_2m, index),
+      uvIndex: value(h.uv_index, index),
+      currentRainChance: value(h.precipitation_probability, index),
+    }
+    for (let i = 0; i <= 7; i++) {
+      weather.forecast.push({High: value(d.temperature_2m_max, i), Low: value(d.temperature_2m_min, i), Condition: this.openMeteoCondition(value(d.weather_code, i))[0]})
+      weather.hourly.push({Temp: value(h.temperature_2m, index+i), Condition: this.openMeteoCondition(value(h.weather_code, index+i))[0]})
+    }
+    this.data.weather = weather
   },
 
   // Set up the COVID data object.
@@ -2046,6 +1995,7 @@ const weatherCal = {
   // Determines if the provided date is at night.
   isNight(dateInput) {
     const timeValue = dateInput.getTime()
+    if (!this.data.sun.sunrise || !this.data.sun.sunset) return dateInput.getHours() < 6 || dateInput.getHours() >= 18
     return (timeValue < this.data.sun.sunrise) || (timeValue > this.data.sun.sunset)
   },
   
@@ -2305,7 +2255,7 @@ const weatherCal = {
           options: [this.enum.icons.never,this.enum.icons.always,this.enum.icons.dark,this.enum.icons.light,],
         },
         updateLocation: {
-          val: "60",
+          val: "15",
           name: "Location update frequency",
           description: "How often, in minutes, to update the current location. Set to 0 to constantly update, or -1 to never update.",
         },
@@ -3187,13 +3137,6 @@ const weatherCal = {
       },
       weather: {
         name: "Weather",
-        locale: {
-          val: "",
-          name: "OpenWeather locale",
-          description: "If you are encountering issues with your weather data, try choosing an OpenWeather locale code.",
-          type: "enum",
-          options: this.getOpenWeatherLocaleCodes(),
-        },
         showLocation: {
           val: false,
           name: "Show location name",
@@ -3403,7 +3346,7 @@ if (moduleName == Script.name()) {
     const name = "Weather Cal Widget Builder"
     let preview
     if (config.runsInApp && !args.shortcutParameter) {
-      preview = await weatherCal.runSetup(name, true, "Weather Cal code", "https://raw.githubusercontent.com/glitzzzy/Weather-Cal/main/weather-cal-code.js")
+      preview = await weatherCal.runSetup(name, true, "Weather Cal code", "https://raw.githubusercontent.com/iceman73/Weather-Cal/main/weather-cal-code.js")
       if (!preview) return
     }
     const w = await weatherCal.createWidget(layout, name, true)
