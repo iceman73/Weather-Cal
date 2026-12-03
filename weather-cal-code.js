@@ -1087,9 +1087,12 @@ const weatherCal = {
       uvIndex: value(h.uv_index, index),
       currentRainChance: value(h.precipitation_probability, index),
     }
-    for (let i = 0; i <= 7; i++) {
-      weather.forecast.push({High: value(d.temperature_2m_max, i), Low: value(d.temperature_2m_min, i), Condition: this.openMeteoCondition(value(d.weather_code, i))[0]})
-      weather.hourly.push({Temp: value(h.temperature_2m, index+i), Condition: this.openMeteoCondition(value(h.weather_code, index+i))[0]})
+    for (let i = 0; i < 8; i++) {
+      weather.forecast.push({High: value(d.temperature_2m_max, i), Low: value(d.temperature_2m_min, i), Condition: this.openMeteoCondition(value(d.weather_code, i))[0], Time: value(d.time, i)})
+    }
+    // Index zero is the current hour; the renderer can display eight future hours.
+    for (let i = 0; i <= 8; i++) {
+      weather.hourly.push({Temp: value(h.temperature_2m, index+i), Condition: this.openMeteoCondition(value(h.weather_code, index+i))[0], Time: value(h.time, index+i)})
     }
     this.data.weather = weather
   },
@@ -1588,12 +1591,13 @@ const weatherCal = {
       weatherStack.setPadding(outsidePadding, this.padding, outsidePadding, this.padding)
     }
     
-    let startIndex = hourly ? 1 : (weatherSettings.showToday ? 1 : 2)
-    let endIndex = (hourly ? parseInt(weatherSettings.showHours) : parseInt(weatherSettings.showDays)) + startIndex
-    if (endIndex > 9) { endIndex = 9 }
+    const startIndex = hourly ? 1 : (weatherSettings.showToday ? 1 : 2)
+    const requested = parseInt(hourly ? weatherSettings.showHours : weatherSettings.showDays, 10)
+    const count = Number.isFinite(requested) && requested > 0 ? requested : (hourly ? 6 : 3)
+    const available = hourly ? weatherData.hourly.length : weatherData.forecast.length + 1
+    const endIndex = Math.min(startIndex + count, available, 9)
 
-    const myDate = new Date()
-    if (hourly) { myDate.setHours(myDate.getHours() + 1) }
+    let myDate = new Date(this.now)
     if (!hourly && startIndex == 1) { myDate.setDate(myDate.getDate() - 1) }
     const dateFormat = hourly ? weatherSettings.showHoursFormat : weatherSettings.showDaysFormat
     
@@ -1603,7 +1607,10 @@ const weatherCal = {
     const stackSize = hourly ? new Size(smallFontSize*3,0) : new Size(smallFontSize*2.64,0)
 
     for (var i=startIndex; i < endIndex; i++) {
-      if (!hourly) { myDate.setDate(myDate.getDate() + 1) }
+      if (hourly) {
+        const timestamp = weatherData.hourly[i].Time
+        myDate = new Date(Number.isFinite(timestamp) ? timestamp * 1000 : this.now.getTime() + i * 3600000)
+      } else { myDate.setDate(myDate.getDate() + 1) }
 
       const unitStack = weatherStack.addStack()
       const dateStack = unitStack.addStack()
@@ -1690,7 +1697,6 @@ const weatherCal = {
       
         if (horizontal) { conditionStack.addSpacer() }
       }
-      if (hourly) { myDate.setHours(myDate.getHours() + 1) }
     }
   },
   
